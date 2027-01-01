@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.*
+config/*firebase-adminsdk*.json
+config/serviceAccountKey.jsonnode_modules/
+.env
+.env.*
+config/*firebase-adminsdk*.json
+config/serviceAccountKey.json
+node_modules/
+.env
+.env.*
+config/*firebase-adminsdk*.json
+config/serviceAccountKey.json
