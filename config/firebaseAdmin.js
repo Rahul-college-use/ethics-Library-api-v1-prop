@@ -24,21 +24,21 @@
 // module.exports = { messaging };
 
 
+const { initializeApp, cert, getApps } = require("firebase-admin/app");
+const { getMessaging } = require("firebase-admin/messaging");
+const fs = require("fs");
+const path = require("path");
 
-import admin from "firebase-admin";
-import fs from "fs";
-import path from "path";
-
-let serviceAccount = null;
+let messaging = null;
+const keyPath = path.join(__dirname, "serviceAccountKey.json");
 
 function loadServiceAccount() {
-  // 1. Primary: JSON string stored in Vercel / server Environment Variables
+  // 1. Primary: Vercel / server Environment Variable
   if (process.env.FIREBASE_SERVICE_ACCOUNT) {
     try {
       const raw = process.env.FIREBASE_SERVICE_ACCOUNT.trim();
       const parsed = JSON.parse(raw);
 
-      // Fix escaped newlines in private_key if present
       if (parsed.private_key) {
         parsed.private_key = parsed.private_key.replace(/\\n/g, "\n");
       }
@@ -50,27 +50,30 @@ function loadServiceAccount() {
     }
   }
 
-  // 2. Fallback: Local JSON file (only if present on disk)
-  const localPath = path.resolve(process.cwd(), "serviceAccountKey.json");
-  if (fs.existsSync(localPath)) {
-    return JSON.parse(fs.readFileSync(localPath, "utf8"));
+  // 2. Fallback: Local JSON file
+  if (fs.existsSync(keyPath)) {
+    return JSON.parse(fs.readFileSync(keyPath, "utf8"));
   }
 
   return null;
 }
 
-if (!admin.apps.length) {
-  serviceAccount = loadServiceAccount();
+if (!getApps().length) {
+  const serviceAccount = loadServiceAccount();
 
   if (serviceAccount) {
-    admin.initializeApp({
-      credential: admin.credential.cert(serviceAccount),
+    initializeApp({
+      credential: cert(serviceAccount),
     });
+    messaging = getMessaging();
+    console.log("✅ Firebase Admin initialized");
   } else {
     console.warn(
-      "[firebaseAdmin] No service account found. Set FIREBASE_SERVICE_ACCOUNT in Vercel env."
+      "⚠️ FIREBASE_SERVICE_ACCOUNT env var or serviceAccountKey.json not found — FCM push notifications disabled."
     );
   }
+} else {
+  messaging = getMessaging();
 }
 
-export default admin;
+module.exports = { messaging };
