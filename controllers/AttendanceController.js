@@ -1,19 +1,35 @@
 const AttendanceModel = require('../models/AttendanceModel.js');
 const StudentModel = require('../models/StudentModel.js');
 const { sendToToken } = require('../utils/sendNotification');
-const LIBRARY_QR_CODE = process.env.ATTENDANCE_QR_CODE || 'NEL-LIBRARY-GATE-2026';
 
-// Helper: Current IST/local time "HH:mm:ss" aur minutes nikalne ke liye
+const LIBRARY_QR_CODE = process.env.ATTENDANCE_QR_CODE || 'NEL-LIBRARY-GATE-2026';
+const TIME_ZONE = 'Asia/Kolkata';
+
+// Helper: Current IST date ("YYYY-MM-DD"), 24h time ("HH:mm:ss"), aur minutes
 function getNowTimeInfo() {
   const now = new Date();
-  const today = now.toISOString().split('T')[0]; // "YYYY-MM-DD"
-  const currentTime = now.toLocaleTimeString('en-GB', {
+
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now); // "YYYY-MM-DD" in IST
+
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: TIME_ZONE,
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
     hour12: false,
-  });
-  const [hh, mm] = currentTime.split(':').map(Number);
+  }).formatToParts(now);
+
+  const hh = Number(parts.find((p) => p.type === 'hour')?.value || 0);
+  const mm = Number(parts.find((p) => p.type === 'minute')?.value || 0);
+  const ss = Number(parts.find((p) => p.type === 'second')?.value || 0);
+
+  const currentTime = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+
   return {
     now,
     today,
@@ -22,7 +38,7 @@ function getNowTimeInfo() {
   };
 }
 
-// Helper: "HH:mm" string ko minutes me convert kare
+// Helper: "HH:mm" ya "HH:mm:ss" string ko minutes me convert kare
 function timeToMinutes(timeStr) {
   if (!timeStr || typeof timeStr !== 'string') return null;
   const [h, m] = timeStr.split(':').map(Number);
@@ -30,11 +46,10 @@ function timeToMinutes(timeStr) {
   return h * 60 + m;
 }
 
-// Helper: Jo students inside hain aur unka shift endTime nikal chuka hai, unhe auto check-out kare
+// Helper: Expired shifts ko auto check-out kare (IST day comparison)
 async function autoCheckoutExpiredShifts(targetDate) {
   const { today, currentMinutes } = getNowTimeInfo();
 
-  // Sirf aaj ya pichhle dino ke unclosed records check karein
   if (targetDate > today) return;
 
   const openRecords = await AttendanceModel.find({
@@ -61,7 +76,6 @@ async function autoCheckoutExpiredShifts(targetDate) {
     const endMinutes = timeToMinutes(endTime);
     if (endMinutes === null) continue;
 
-    // Agar pichhla din hai to force checkout, warna aaj ke liye currentMinutes >= endMinutes check
     const isPastDay = targetDate < today;
     const isShiftOver = isPastDay || currentMinutes >= endMinutes;
 
@@ -75,7 +89,7 @@ async function autoCheckoutExpiredShifts(targetDate) {
           if (student?.fcmToken) {
             sendToToken(student.fcmToken, {
               title: 'Auto Check-Out Recorded',
-              body: `Hi ${student.name || 'Student'}, aapka shift end (${formattedEnd}) hone par auto check-out mark ho gaya.`,
+              body: `Hi ${student.name || 'Student'}, your shift ended (${formattedEnd} IST) and auto check-out was marked.`,
               data: {
                 type: 'attendance_auto_checkout',
                 date: targetDate,
@@ -95,10 +109,13 @@ async function autoCheckoutExpiredShifts(targetDate) {
 }
 
 exports.getQrCode = (req, res) => {
+  const { today, currentTime } = getNowTimeInfo();
   return res.status(200).json({
     success: true,
     qrCode: LIBRARY_QR_CODE,
     libraryName: 'NEL Library',
+    timezone: TIME_ZONE,
+    syncedAtIST: `${today} ${currentTime}`,
   });
 };
 
@@ -110,14 +127,14 @@ exports.markAttendance = async (req, res) => {
     if (!rawUser) {
       return res.status(401).json({
         success: false,
-        message: 'Unauthorized: Student login zaroori hai',
+        message: 'Unauthorized: Student login is required.',
       });
     }
 
     if (!qrCode || qrCode.trim() !== LIBRARY_QR_CODE) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid QR Code! Kripya sirf library ke gate wala QR scan karein.',
+        message: 'Invalid QR Code! Please scan only the library gate QR code.',
       });
     }
 
@@ -138,13 +155,12 @@ exports.markAttendance = async (req, res) => {
     if (!studentDoc) {
       return res.status(404).json({
         success: false,
-        message: 'Student record nahi mila. Kripya dobara login karein.',
+        message: 'Student record not found. Please log in again.',
       });
     }
 
     const { today, currentTime, currentMinutes } = getNowTimeInfo();
 
-    // Pehle check karein ki koi expired shift record hai to auto check-out ho jaye
     await autoCheckoutExpiredShifts(today);
 
     const existing = await AttendanceModel.findOne({
@@ -160,13 +176,12 @@ exports.markAttendance = async (req, res) => {
         checkInTime: currentTime,
       });
 
-      // Non-blocking FCM Check-In Notification
       if (studentDoc.fcmToken) {
         sendToToken(studentDoc.fcmToken, {
-          title: 'Check-In Confirmed ✅',
+          title: 'Check-In Confirmed',
           body: `Welcome to New Ethics Library, ${studentDoc.name}! Seat: ${
             studentDoc.seatNumber || '—'
-          } • Time: ${currentTime}`,
+          } • Time: ${currentTime} IST`,
           data: {
             type: 'attendance_checkin',
             date: today,
@@ -176,14 +191,13 @@ exports.markAttendance = async (req, res) => {
 
       return res.status(201).json({
         success: true,
-        message: `Check-In successful at ${currentTime}`,
+        message: `Check-In successful at ${currentTime} IST`,
         type: 'check-in',
         data: record,
       });
     }
 
     if (!existing.checkOutTime) {
-      // Agar shift khatam ho chuka ho to endTime par check-out karein
       const endMinutes = timeToMinutes(studentDoc.endTime);
       const checkOutVal =
         endMinutes !== null && currentMinutes >= endMinutes
@@ -195,11 +209,10 @@ exports.markAttendance = async (req, res) => {
       existing.checkOutTime = checkOutVal;
       await existing.save();
 
-      // Non-blocking FCM Check-Out Notification
       if (studentDoc.fcmToken) {
         sendToToken(studentDoc.fcmToken, {
-          title: 'Check-Out Recorded 👋',
-          body: `See you next time, ${studentDoc.name}! Checked out at ${checkOutVal}.`,
+          title: 'Check-Out Recorded',
+          body: `See you next time, ${studentDoc.name}! Checked out at ${checkOutVal} IST.`,
           data: {
             type: 'attendance_checkout',
             date: today,
@@ -209,7 +222,7 @@ exports.markAttendance = async (req, res) => {
 
       return res.status(200).json({
         success: true,
-        message: `Check-Out successful at ${checkOutVal}`,
+        message: `Check-Out successful at ${checkOutVal} IST`,
         type: 'check-out',
         data: existing,
       });
@@ -217,7 +230,7 @@ exports.markAttendance = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: `Aaj ki attendance pehle hi complete hai (${existing.checkInTime} - ${existing.checkOutTime})`,
+      message: `Today's attendance is already completed (${existing.checkInTime} - ${existing.checkOutTime} IST)`,
       type: 'completed',
       data: existing,
     });
@@ -230,15 +243,14 @@ exports.markAttendance = async (req, res) => {
   }
 };
 
-// Admin ke liye aaj ki (ya selected date ki) live attendance
 exports.getTodayAttendance = async (req, res) => {
   try {
-    const today = req.query.date || new Date().toISOString().split('T')[0];
+    const { today } = getNowTimeInfo();
+    const targetDate = req.query.date || today;
 
-    // Live data bhejne se pehle expired shifts ko auto check-out karein
-    await autoCheckoutExpiredShifts(today);
+    await autoCheckoutExpiredShifts(targetDate);
 
-    const records = await AttendanceModel.find({ date: today }).sort({
+    const records = await AttendanceModel.find({ date: targetDate }).sort({
       updatedAt: -1,
     });
 
@@ -267,7 +279,8 @@ exports.getTodayAttendance = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      date: today,
+      date: targetDate,
+      timezone: TIME_ZONE,
       summary: {
         totalStudents,
         presentCount,
@@ -281,18 +294,17 @@ exports.getTodayAttendance = async (req, res) => {
     console.error('Error in getTodayAttendance:', err);
     return res.status(500).json({
       success: false,
-      message: err.message || 'Today attendance load karne me error aaya.',
+      message: err.message || 'Failed to load today attendance.',
     });
   }
 };
 
-// Admin: Wo active students jo pichhle X din (default 10) se nahi aaye hain
 exports.getInactiveStudents = async (req, res) => {
   try {
     const minDays = Math.max(1, parseInt(req.query.days, 10) || 10);
-
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const { today: todayIST } = getNowTimeInfo();
+    const [ty, tm, td] = todayIST.split('-').map(Number);
+    const todayUtcMidnight = Date.UTC(ty, tm - 1, td);
 
     const activeStudents = await StudentModel.find({
       isActive: { $ne: false },
@@ -320,19 +332,25 @@ exports.getInactiveStudents = async (req, res) => {
 
     for (const s of activeStudents) {
       const info = lastDateMap[String(s._id)];
-      let referenceDate;
+      let refUtcMidnight;
       let neverVisited = false;
 
-      if (info?.lastDate) {
-        referenceDate = new Date(`${info.lastDate}T00:00:00`);
+      if (info?.lastDate && /^\d{4}-\d{2}-\d{2}$/.test(info.lastDate)) {
+        const [ly, lm, ld] = info.lastDate.split('-').map(Number);
+        refUtcMidnight = Date.UTC(ly, lm - 1, ld);
       } else {
-        referenceDate = new Date(s.createdAt);
-        referenceDate.setHours(0, 0, 0, 0);
+        const createdIST = new Intl.DateTimeFormat('en-CA', {
+          timeZone: TIME_ZONE,
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(new Date(s.createdAt));
+        const [cy, cm, cd] = createdIST.split('-').map(Number);
+        refUtcMidnight = Date.UTC(cy, cm - 1, cd);
         neverVisited = true;
       }
 
-      const diffMs = today - referenceDate;
-      const daysAbsent = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+      const daysAbsent = Math.floor((todayUtcMidnight - refUtcMidnight) / (1000 * 60 * 60 * 24));
 
       if (daysAbsent >= minDays) {
         inactiveStudents.push({
@@ -350,6 +368,7 @@ exports.getInactiveStudents = async (req, res) => {
     return res.status(200).json({
       success: true,
       minDays,
+      timezone: TIME_ZONE,
       count: inactiveStudents.length,
       data: inactiveStudents,
     });
@@ -357,7 +376,7 @@ exports.getInactiveStudents = async (req, res) => {
     console.error('Error in getInactiveStudents:', err);
     return res.status(500).json({
       success: false,
-      message: 'Inactive students list load karne me error aaya.',
+      message: 'Failed to load inactive students list.',
     });
   }
 };
